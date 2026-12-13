@@ -67,7 +67,7 @@ test('冷会话按真实恢复实现和预设作用域读取，释放租约', as
   f.ctx.sessions.get = () => undefined;
   const key = {};
   let disposed = 0;
-  f.ctx.get = () => ({ acquireScope: async () => ({ key, [Symbol.asyncDispose]: async () => { disposed++; } }) });
+  f.ctx.get = name => name === 'agentPresets' ? { acquireScope: async () => ({ key, [Symbol.asyncDispose]: async () => { disposed++; } }) } : undefined;
   f.ctx.skills.snapshot = async options => { assert.equal(options.scope, key); return { skills: [catalogSkill()], complete: true }; };
   const result = await readStatus(f.ctx, f.session.id);
   assert.equal(result.loadedCount, 1);
@@ -77,9 +77,55 @@ test('冷会话按真实恢复实现和预设作用域读取，释放租约', as
 
 test('当前 Agent 的隔离技能服务优先于全局服务', async () => {
   const f = fixture();
-  f.ctx.get = () => ({ serviceFor: () => ({ snapshot: async () => ({ skills: [catalogSkill('scoped')], complete: true }) }) });
+  const scoped = { snapshot: async () => ({ skills: [catalogSkill('scoped')], complete: true }) };
+  f.ctx.get = name => name === 'agentPresets' ? { serviceFor: () => scoped } : undefined;
   const result = await readStatus(f.ctx, f.session.id);
   assert.deepEqual(result.skills.map(row => row.name), ['scoped']);
+});
+
+test('有目录服务但没有执行主机接口时按当前工作树查询并检查来源', async () => {
+  const f = fixture();
+  f.ctx.get = name => name === 'workingDirectory' ? { get: session => session === f.session ? '/worktree' : undefined } : undefined;
+  let lookup;
+  let resolved;
+  f.ctx.skills.snapshot = async options => {
+    lookup = options;
+    return { skills: [catalogSkill('demo', { path: 'SKILL.md' })], complete: true };
+  };
+  f.ctx.fs.resolve = async (path, options) => {
+    resolved = options.cwd;
+    return path;
+  };
+  const result = await readStatus(f.ctx, f.session.id);
+  assert.equal(lookup.cwd, '/worktree');
+  assert.equal(lookup.scope, f.agent);
+  assert.equal(resolved, '/worktree');
+  assert.equal(result.skills[0].catalogSourceState, 'present');
+});
+
+test('远程目录可同时包含本地技能，不用本地文件判断远端来源', async () => {
+  const f = fixture();
+  const host = { id: 'remote', cwd: '/checkout' };
+  f.ctx.get = name => name === 'workingDirectory' ? { host: () => host } : undefined;
+  let lookup;
+  const paths = [];
+  f.ctx.skills.snapshot = async options => {
+    lookup = options;
+    return { complete: true, skills: [
+      catalogSkill('local', { path: '/local/SKILL.md' }),
+      catalogSkill('remote', { path: '/remote/SKILL.md', resourceBase: { kind: 'directory', path: '/remote', host: host.id } }),
+    ] };
+  };
+  f.ctx.fs.resolve = async (path, options) => {
+    paths.push([path, options.cwd]);
+    return path;
+  };
+  const result = await readStatus(f.ctx, f.session.id);
+  assert.equal(lookup.cwd, host.cwd);
+  assert.equal(lookup.host, host.id);
+  assert.deepEqual(paths, [['/local/SKILL.md', undefined]]);
+  assert.equal(result.skills.find(row => row.name === 'remote').catalogSourceState, 'unknown');
+  assert.equal(result.skills.find(row => row.name === 'local').catalogSourceState, 'present');
 });
 
 test('源文件缺失和读取失败分别展示，历史正文不被覆盖', async () => {

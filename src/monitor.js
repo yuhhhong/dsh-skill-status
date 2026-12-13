@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { analyze } from './analyze.js';
+import { hostRequire } from './host-runtime.js';
 
 const readIssues = {
   history: { code: 'history_read_failed', scope: 'history', message: '会话记录暂时无法读取，可能遗漏正式加载记录；稍后自动重试。' },
@@ -8,6 +9,53 @@ const readIssues = {
   projection: { code: 'context_projection_failed', scope: 'context', message: '当前上下文消息投影失败，无法核实完整正文是否保留。' },
   restore: { code: 'context_restore_failed', scope: 'context', message: '会话恢复失败，暂时无法取得当前上下文。' },
 };
+
+function restoreSession(ctx, sessionId, log) {
+  const service = ctx.get?.('sessionData');
+  if (!service) {
+    return ctx.sessions.prepare(sessionId, { seed: log.events, meta: log.session, inheritedEventCount: log.inheritedEventCount, eventState: 'detached' });
+  }
+  // restore 可能追加会话边界标记，只允许它改动独立的内存日志。
+  const load = hostRequire();
+  const { checkSessionLog } = load('@deepseek-ai/dsh-session');
+  const { ArraySessionData } = load('@deepseek-ai/dsh-session-data');
+  const checked = checkSessionLog(sessionId, log.session, log.events, log.inheritedEventCount, 'snapshot');
+  return ctx.sessions.prepare(new ArraySessionData(checked, service), { mode: 'restore' });
+}
+
+function skillLocation(ctx, session, header) {
+  const directory = ctx.get?.('workingDirectory');
+  if (!directory) {
+    return { cwd: header.cwd };
+  }
+  if (!session) {
+    throw new Error('无法核实会话工作目录。');
+  }
+  const host = directory.host?.(session);
+  if (host) {
+    return { cwd: host.cwd, host: host.id };
+  }
+  return { cwd: directory.get(session) };
+}
+
+const remoteAdapters = new WeakMap();
+
+function sourceFiles(ctx, host) {
+  if (host === undefined) {
+    return ctx.fs;
+  }
+  const registry = ctx.get?.('execHosts');
+  if (!registry) {
+    throw new Error('远程文件服务不可用。');
+  }
+  let adapter = remoteAdapters.get(registry);
+  if (!adapter) {
+    const { ExecHostFiles } = hostRequire()('@deepseek-ai/dsh-fs-exec-host');
+    adapter = new ExecHostFiles(registry);
+    remoteAdapters.set(registry, adapter);
+  }
+  return adapter.files(registry.handle(host));
+}
 
 // 异步观察与同步正文比对分开；序号变化时重试，绝不拼接不同时间点的证据。
 export async function readStatus(ctx, sessionId, signal) {
@@ -37,14 +85,24 @@ export async function readStatus(ctx, sessionId, signal) {
     if (header.origin === 'subagent') return { ...analyze({}), sessionId, excluded: true, note: '此面板仅查看主助手会话。' };
     const live = ctx.sessions.get(sessionId);
     const agent = ctx.agents.get(sessionId);
-    let lease;
+    let session;
     try {
+      session = live ?? restoreSession(ctx, sessionId, log);
+    } catch {
+      contextIssue = readIssues.restore;
+    }
+    let location;
+    let lease;
+    lastCatalog = [];
+    catalogComplete = false;
+    try {
+      location = skillLocation(ctx, session, header);
       const presets = ctx.get?.('agentPresets');
       const presetId = log.events.findLast(event => event.type === 'agent-preset/selected')?.data.agentPreset ?? header.agentPreset;
       if (!agent && presets) lease = await presets.acquireScope(presetId);
       if (!agent && presetId && !lease) throw new Error('无法核实会话预设。');
       const registry = (agent && presets?.serviceFor(agent, 'skills')) || ctx.skills;
-      const catalog = await registry.snapshot({ cwd: header.cwd, scope: agent ?? lease?.key, signal });
+      const catalog = await registry.snapshot({ ...location, scope: agent ?? lease?.key, signal });
       lastCatalog = catalog.skills;
       catalogComplete = catalog.complete;
     } catch {
@@ -52,22 +110,27 @@ export async function readStatus(ctx, sessionId, signal) {
     } finally {
       if (lease) await lease[Symbol.asyncDispose]();
     }
-    let session = live;
     if (!session) {
-      try {
-        session = ctx.sessions.prepare(sessionId, { seed: log.events, meta: header, inheritedEventCount: log.inheritedEventCount, eventState: 'detached' });
-      } catch { contextIssue = readIssues.restore; continue; }
+      continue;
     }
     if ((live ? live.seq : session.firstLiveSeq) !== log.events.length || ctx.sessions.get(sessionId) !== live || ctx.agents.get(sessionId) !== agent) continue;
     let messages;
     try { messages = session.deriveMessages(); } catch { contextIssue = readIssues.projection; }
     const result = analyze({ events: log.events, messages, catalog: lastCatalog, catalogComplete, historyComplete, contextIssue });
+    const sources = new Map(lastCatalog.map(skill => [skill.name, skill.resourceBase?.host]));
     await Promise.all(result.skills.map(async row => {
-      if (!row.catalogPath) return;
+      if (!row.catalogPath) {
+        return;
+      }
       try {
-        const target = await ctx.fs.resolve(row.catalogPath, { cwd: header.cwd, signal });
-        row.catalogSourceState = await ctx.fs.stat(target, signal) ? 'present' : 'missing';
-      } catch { row.catalogSourceState = 'unknown'; }
+        const host = sources.get(row.name);
+        const files = sourceFiles(ctx, host);
+        const cwd = host === location.host ? location.cwd : undefined;
+        const target = await files.resolve(row.catalogPath, { cwd, signal });
+        row.catalogSourceState = await files.stat(target, signal) ? 'present' : 'missing';
+      } catch {
+        row.catalogSourceState = 'unknown';
+      }
     }));
     signal?.throwIfAborted();
     contextIssue = readIssues.changing;

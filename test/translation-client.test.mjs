@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -189,7 +190,7 @@ test('正文显示身份忽略轮询和加载次数，但跟踪实际版本及�
   assert.equal(translationViewKey('session-a', version, explicit, 'ja'), translationViewKey('session-a', version, explicit, 'en'));
 });
 
-const output = await build({ entryPoints: [new URL('../src/client.jsx', import.meta.url).pathname], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['react'], jsx: 'transform' });
+const output = await build({ entryPoints: [fileURLToPath(new URL('../src/client.jsx', import.meta.url))], bundle: true, write: false, platform: 'node', format: 'cjs', external: ['react'], jsx: 'transform' });
 const clientModule = { exports: {} };
 vm.runInNewContext(output.outputFiles[0].text, { module: clientModule, exports: clientModule.exports, require: createRequire(import.meta.url), AbortSignal, AbortController, setTimeout, clearTimeout, console });
 const client = clientModule.exports;

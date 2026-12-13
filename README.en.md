@@ -44,7 +44,7 @@ To uninstall:
 dsh plugin --profile web remove dsh-skill-status
 ```
 
-The current plugin version is `0.1.7`. The supported DSH range is `>=0.1.7-rc.2 <0.2.0-0 || >=0.2.0-rc.1 <0.3.0-0`. Within that range, machine translation requires `0.2.2-rc.2` or later. Earlier versions still support skill status queries but do not show the translation controls.
+The current plugin version is `0.1.8`. The supported DSH range is `>=0.1.7-rc.2 <0.2.0-0 || >=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`. Within that range, machine translation requires `0.2.2-rc.2` or later. Earlier versions still support skill status queries but do not show the translation controls.
 
 ## Skill translation
 
