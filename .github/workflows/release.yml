@@ -10,7 +10,7 @@ permissions:
   id-token: write
 
 jobs:
-  release:
+  publish:
     runs-on: ubuntu-latest
     steps:
       - name: 检出版本源码
@@ -39,8 +39,8 @@ jobs:
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
-      - name: 提取发布说明
-        run: node scripts/release-notes.mjs > "$RUNNER_TEMP/release-notes.md"
+      - name: 校验发布说明
+        run: node scripts/release-notes.mjs > /dev/null
 
       - name: 检查已提交产物
         run: node --test test/lib-sync.test.mjs
@@ -57,15 +57,35 @@ jobs:
       - name: 通过 Trusted Publishing 发布到 npm
         run: npm publish "$RUNNER_TEMP/dsh-skill-status-${GITHUB_REF_NAME#v}.tgz" --access public --ignore-scripts
 
-      - name: 触发 npmmirror 同步
-        run: |
-          if curl --fail --silent --show-error --output /dev/null --max-time 15 --retry 2 \
-            --request PUT --json '{}' https://registry.npmmirror.com/-/package/dsh-skill-status/syncs; then
-            echo "已提交 npmmirror 同步请求，镜像更新可能有延迟。"
-          else
-            echo "::warning::npm 已发布，但未能确认 npmmirror 同步请求，请稍后检查国内源版本。"
-          fi
+  sync-mirror:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: 等待 npm 版本可用并同步验证 npmmirror
+        run: node .github/scripts/sync-npmmirror.mjs
 
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: 提取发布说明
+        run: node scripts/release-notes.mjs > "$RUNNER_TEMP/release-notes.md"
       - name: 创建 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
