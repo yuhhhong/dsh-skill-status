@@ -44,7 +44,7 @@ To uninstall:
 dsh plugin --profile web remove dsh-skill-status
 ```
 
-The current plugin version is `0.1.8`. The supported DSH range is `>=0.1.7-rc.2 <0.2.0-0 || >=0.2.0-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`. Within that range, machine translation requires `0.2.2-rc.2` or later. Earlier versions still support skill status queries but do not show the translation controls.
+The current plugin version is `0.1.9`. The plugin declares no DSH host requirement, so DSH does not reject installation or loading because of a version mismatch. Machine translation requires DSH `0.2.2-rc.2` or later with **思考过程机器翻译** (Thinking process machine translation) enabled; earlier versions still support skill status queries but do not show the translation controls.
 
 ## Skill translation
 
@@ -101,7 +101,7 @@ The built `lib/` artifacts are committed to the repository. Do not delete or ign
 
 After changing `src/`, run `pnpm run build` and commit the updated `lib/`. Tests compare the artifacts against a fresh build and fail when they are stale.
 
-Automatic peer dependency installation is disabled. The target environment supplies the DSH host. The supported version range is listed in the installation section above.
+Automatic peer dependency installation is disabled. The package manifest declares no DSH host requirement, so installation and loading are not limited by the DSH version; individual features still depend on the DSH version in use.
 
 ## Releasing
 

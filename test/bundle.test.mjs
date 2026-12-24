@@ -7,6 +7,12 @@ import { applyEntryPatches, entryListSchema } from '@deepseek-ai/cordis-plugin-i
 const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const patches = load(await readFile(new URL(`../${manifest.dsh.bundle.patch}`, import.meta.url), 'utf8'), { schema: entryListSchema });
 
+test('包清单不声明 DSH 宿主要求', () => {
+  const dshPeers = Object.keys(manifest.peerDependencies ?? {}).filter(name => name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-'));
+  assert.equal(manifest.engines?.dsh, undefined);
+  assert.deepEqual(dshPeers, []);
+});
+
 test('发布配置在空组合中创建插件条目，而非覆盖不存在的条目', () => {
   const warnings = [];
   const entries = applyEntryPatches([], patches, (...args) => warnings.push(args));

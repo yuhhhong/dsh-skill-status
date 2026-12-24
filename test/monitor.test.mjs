@@ -128,6 +128,59 @@ test('远程目录可同时包含本地技能，不用本地文件判断远端�
   assert.equal(result.skills.find(row => row.name === 'local').catalogSourceState, 'present');
 });
 
+for (const cold of [false, true]) {
+  test(`${cold ? '恢复' : '活跃'}会话仅可使用指定远程主机时过滤目录，保留加载历史`, async () => {
+    const f = fixture();
+    f.tool('local');
+    if (cold) {
+      f.ctx.sessions.get = () => undefined;
+      f.ctx.agents.get = () => undefined;
+    }
+    let observed;
+    let lookup;
+    const services = {
+      workingDirectory: { host: () => ({ id: 'remote', cwd: '/checkout' }) },
+      execHostPolicy: { canSwitchHosts(session) {
+        observed = session;
+        return false;
+      } },
+    };
+    f.ctx.get = name => services[name];
+    const paths = [];
+    f.ctx.fs.resolve = async path => paths.push(path);
+    f.ctx.skills.snapshot = async options => {
+      lookup = options;
+      return { complete: true, skills: [
+        catalogSkill('local', { path: '/local/SKILL.md', resourceBase: { kind: 'directory', path: '/local' } }),
+        catalogSkill('other', { resourceBase: { kind: 'directory', path: '/other', host: 'other' } }),
+        catalogSkill('remote', { resourceBase: { kind: 'directory', path: '/remote', host: 'remote' } }),
+        catalogSkill('web', { resourceBase: { kind: 'url', url: 'https://example.org/' } }),
+        catalogSkill('inline'),
+      ] };
+    };
+    const result = await readStatus(f.ctx, f.session.id);
+    assert.equal(observed.id, f.session.id);
+    assert.equal(observed === f.session, !cold);
+    assert.equal(lookup.hostIsOnlyMachine, true);
+    assert.deepEqual(result.skills.filter(row => row.inCatalog).map(row => row.name).sort(), ['inline', 'remote', 'web']);
+    assert.equal(result.skills.find(row => row.name === 'local').directoryState, 'absent');
+    assert.equal(result.loadedCount, 1);
+    assert.deepEqual(paths, []);
+  });
+}
+
+test('允许切换主机时仍展示本机目录技能', async () => {
+  const f = fixture();
+  const services = { workingDirectory: { host: () => ({ id: 'remote', cwd: '/repo' }) }, execHostPolicy: { canSwitchHosts: () => true } };
+  f.ctx.get = name => services[name];
+  f.ctx.skills.snapshot = async ({ hostIsOnlyMachine }) => ({ complete: hostIsOnlyMachine === false, skills: [
+    catalogSkill('local', { resourceBase: { kind: 'directory', path: '/local' } }),
+  ] });
+  const result = await readStatus(f.ctx, f.session.id);
+  assert.equal(result.catalogComplete, true);
+  assert.equal(result.skills[0].name, 'local');
+});
+
 test('源文件缺失和读取失败分别展示，历史正文不被覆盖', async () => {
   const f = fixture();
   f.tool();
